@@ -54,7 +54,7 @@ class Parser(object):
             i = 0
             while i < len(data):
                 if (i + 2) < len(data):
-                    if data[i] == 0x01 and data[i + 1] == 0x24:  # position
+                    if data[i] == 0x01 and data[i + 1] in (0x24, 0x3D):  # BLE or USB position
                         new_pos, position_data = self._parse_position(data, i)
                         board = self._to_board(position_data)
                         if len(board) > 0 and None not in board:

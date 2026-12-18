@@ -27,6 +27,12 @@ class TestParser(unittest.TestCase):
         Parser(MockedParserCallback).parse(data)
         MockedParserCallback.board_update.assert_called_once_with("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR")
 
+    def test_initial_position_from_usb_report(self, MockedParserCallback):
+        position = bytes.fromhex("58233185444444440000000000000000000000000000000077777777A6C99B6A")
+        report = bytearray(b"\x01\x3D" + position + bytes(31))
+        Parser(MockedParserCallback).parse(report)
+        MockedParserCallback.board_update.assert_called_once_with("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR")
+
     def test_initial_position_twice_calls_update_only_once(self, MockedParserCallback):
         data = bytearray.fromhex(
             "012458233185444444440000000000000000000000000000000077777777A6C99B6AFFFFFFFF"
