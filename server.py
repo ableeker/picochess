@@ -55,6 +55,8 @@ from utilities import (
     ensure_important_headers,
     get_opening_books,
     eboard_change_requires_manual_restart,
+    is_latest_eboard_selection,
+    new_eboard_selection,
     write_picochess_ini,
     version as pico_version,
 )
@@ -79,6 +81,7 @@ from dgt.util import (
 )
 from dgt.util import EBoard as EBoardType
 from timecontrol import TimeControl
+from dgt.board import Rev2Info
 from dgt.iface import DgtIface
 from eboard.eboard import EBoard as EBoardProtocol
 from pgn import (
@@ -1909,9 +1912,7 @@ class ChannelHandler(ServerRequestHandler):
             await asyncio.sleep(1)
             await Observable.fire(Event.REBOOT(dev="web"))
         elif action == "sys_update_engines":
-            await Observable.fire(Event.UPDATE_ENGINES())
-            await asyncio.sleep(1)
-            await Observable.fire(Event.REBOOT(dev="web"))
+            await Observable.fire(Event.UPDATE_ENGINES(dev="web"))
         elif action == "display":
             side = self.get_argument("side", "")
             notation = self.get_argument("notation", "")
@@ -1987,15 +1988,19 @@ class ChannelHandler(ServerRequestHandler):
                 self.set_status(500)
                 self.write({"error": "Could not save the eboard setting"})
                 return
+            selection = new_eboard_selection()
             if dgtmenu:
                 dgtmenu.set_board_type(board)
             response = {"board_type": ini_value}
             if board != ModeInfo.get_eboard_type():
-                if eboard_change_requires_manual_restart():
+                manual = await eboard_change_requires_manual_restart(Rev2Info.is_dgtpi)
+                if not is_latest_eboard_selection(selection):
+                    logger.info("web eboard: a later selection replaced %s", ini_value)
+                elif manual:
                     language = dgttranslate.language if dgttranslate else "en"
                     response["restart_message"] = get_menu_text(language, "system.eboard_restart")
                 else:
-                    await Observable.fire(Event.REBOOT(dev="web"))
+                    await Observable.fire(Event.RESTART(dev="web"))
             self.write(response)
         elif action == "wifi_hotspot":
             try:
@@ -2018,7 +2023,7 @@ class ChannelHandler(ServerRequestHandler):
         elif action == "bt_fix":
             try:
                 subprocess.Popen(
-                    ["sudo", "-n", "/opt/picochess/Fix_bluetooth.sh"],
+                    ["sudo", "-n", "/usr/local/libexec/picochess/Fix_bluetooth.sh"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
@@ -2093,6 +2098,11 @@ class ChannelHandler(ServerRequestHandler):
                 await Observable.fire(Event.SET_RETRO_WINDOW(windowed=rwindow))
             await Observable.fire(Event.PICOCOMMENT(picocomment="ok"))
             logger.info("web rwindow setting saved: %s", rwindow)
+        elif action == "show_artwork":
+            if not _is_local_request(self.request):
+                self.set_status(403)
+                return
+            await Observable.fire(Event.SHOW_ARTWORK())
         elif action == "rview":
             await Observable.fire(Event.NEXT_RETRO_VIEW())
 
@@ -3104,10 +3114,10 @@ class SettingsActionHandler(ServerRequestHandler):
             cmd = ["sudo", "-n", "/opt/picochess/pair-phone"]
             timeout = 50
         elif action == "bt-fix":
-            cmd = ["sudo", "-n", "/opt/picochess/Fix_bluetooth.sh"]
+            cmd = ["sudo", "-n", "/usr/local/libexec/picochess/Fix_bluetooth.sh"]
             timeout = 60
         else:  # bt-reconnect
-            cmd = ["sudo", "-n", "/opt/picochess/reconnect-dgt-bt.sh"]
+            cmd = ["sudo", "-n", "/usr/local/libexec/picochess/reconnect-dgt-bt.sh"]
             timeout = 30
         loop = asyncio.get_event_loop()
         try:
@@ -3924,6 +3934,8 @@ class WebDisplay(DisplayMsg):
             # Let the web client know whether a physical board is connected so it
             # can make the diagram read-only when appropriate.
             self.shared["system_info"]["has_board"] = ModeInfo.get_eboard_type() != EBoardType.NOEBOARD
+            if "rdisplay" in message.info:
+                EventHandler.write_to_clients({"event": "SystemInfo", "msg": {"rdisplay": message.info["rdisplay"]}})
             # store old/original values of everything from start
             if "engine_name" in message.info:
                 WebDisplay.engine_name = message.info["engine_name"]
@@ -4546,6 +4558,7 @@ class WebDisplay(DisplayMsg):
                 except Exception:
                     logger.exception("WebDisplay: unhandled exception processing %s", message)
                 self.msg_queue.task_done()
-                await asyncio.sleep(0.05)  # balancing message queues
+                # balancing message queues; a backlog only yields, so bursts do not lag 50 ms per message
+                await asyncio.sleep(0.05 if self.msg_queue.empty() else 0)
         except asyncio.CancelledError:
             logger.debug("WebDisplay msg_queue cancelled")

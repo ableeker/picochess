@@ -40,7 +40,13 @@ Preserve the current X11 and Wayland split for retro/MAME artwork handling.
 
 - Keep X11 backward compatible. `xdotool` remains the X11 window-control path.
   Wayland work must not break the old X11 behavior.
-- MAME startup window mode is controlled by `rwindow` passed as `-window` or
+- The NOEBOARD XWayland and native labwc overlays are exceptions to the next
+  two rules. With artwork active and a supported overlay, launch MAME with
+  `-window` and let the desktop manage fullscreen. On native labwc, entering
+  fullscreen uses `wlrctl`, and returning to windowed mode takes effect when
+  the MAME engine restarts. Native MAME fullscreen captures the pointer and
+  interferes with normal mouse and touchscreen events on the overlay.
+- Otherwise MAME startup window mode is controlled by `rwindow` passed as `-window` or
   `-nowindow`, on X11 and Wayland alike: `-nowindow` starts MAME fullscreen
   (confirmed on X11). Do not add a key-based fullscreen toggle after
   startup; the old X11 Alt+F11 fallback only toggled MAME's FPS readout and
@@ -67,6 +73,11 @@ Preserve the current X11 and Wayland split for retro/MAME artwork handling.
   work without changing the default-socket behavior.
 - Raspberry Pi OS Trixie defaults to Wayland with `labwc`, not Sway. Do not
   assume `swaymsg` is the default backend on Raspberry Pi.
+- Local NOEBOARD artwork gestures are independent of physical scan handling.
+  A deliberate web drag and return with any piece shows the current artwork.
+  Only enable switching when the helper identifies both windows. The MAME
+  overlay returns to the web client or advances the artwork view in place.
+  Keep GTK and desktop commands outside the shared asyncio loop.
 - Every physical or software `Message.DGT_FEN` carries `timestamp`, the local
   monotonic time in seconds at message creation. Use this for scan intervals
   so time spent in display queues does not affect gesture detection.
@@ -128,8 +139,25 @@ Preserve the existing physical DGT eboard takeback behavior.
   start. Keep the active board type tied to the interface initialized at startup.
 - On Windows and macOS, prompt the user to stop and start PicoChess through
   its control panel when the saved type differs from the active type.
-- Linux and Raspberry Pi still use the existing reboot path for eboard changes
-  until the service restart workflow from issue #573 is implemented.
+- On Linux and Raspberry Pi, a changed eboard type fires `Event.RESTART`,
+  which runs the reboot cleanups and then exits with status 75 instead of
+  rebooting (issue #573). `RestartForceExitStatus=75` in `picochess.service`
+  makes systemd start PicoChess again without sudo. After the cleanup,
+  `picochess.py` ends the process with `os._exit()`: a board search thread,
+  for example for a missing Chessnut board, would otherwise keep it alive and
+  systemd would never restart it. When the main process
+  exits, systemd also ends the `rfcomm` child, so the next start pairs and
+  connects the board from scratch.
+- Before firing `Event.RESTART`, the web and DGT menus check with
+  `systemctl show` that `picochess.service` has that setting and that its
+  `MainPID` is this process. If either check fails (an older unit file or a
+  manually started PicoChess), keep running with the active board and show the
+  same "stop and start PicoChess" message as on Windows and macOS.
+- Leave the legacy kiosk browser open across the restart: it reconnects when
+  PicoChess is back.
+- The DGT Pi keeps the full reboot for eboard changes until a service restart
+  has been tested with its clock. System Restart, updates and engine updates
+  keep their own reboot or restart paths.
 
 ## Async Architecture
 
@@ -832,12 +860,31 @@ is to retain the existing behavior and document it, with no code change.
 
 ## Engine Resource Updates
 
+- Keep Linux runtime selection in `install-engines.sh` so fresh installs and
+  staged updates use the same archives. Older glibc or libstdc++ selects
+  v4.2.0 for small on both architectures and large including MAME on aarch64.
+  Retain the four historical assets listed in `install-engines.md` during cleanup.
+  Keep the updater's MAME startup check even for historical builds.
+- On older x86_64 runtimes, resolve a requested `large` package before backup
+  or download. Default to `small` interactively and reject unattended `large`.
+  Confirmed x86_64 large uses the same current engine and MAME archives as Trixie.
+  The main installer can run before cloning the repository. Keep its early
+  selection function in sync with the standalone engine installer.
+- Reject detected runtimes below glibc 2.34 or GLIBCXX_3.4.30 before
+  installing engines. Web and DGT engine updates must check the unattended
+  large selection before moving any resources. Only the main loop requests
+  reboot, after successful backup and scheduling of the engine update.
+
 - In `install-picochess.sh`, default/explicit `small` is for a fast initial
   installation. It must not back up, replace or downgrade existing engine
   resources. Only explicit `large` (including the legacy `lite` alias) requests
   the main installer's broad backup and reinstall. `noengines` skips both.
 - `install-engines.sh` installs missing resource directories. A clean reinstall
   using `move-engines-to-backup.sh` requires manual restoration of user data.
+  Roll back partial backup moves before returning failure. Keep the previous
+  backup separate so optional resources cannot leak into a later small backup.
+  Restore-all requires the architecture directory and skips absent optional
+  resources. Explicit single-resource restores still require the requested backup.
 - `update-engines.py` is the preservation workflow for existing Linux engine
   installations. Stage downloads before replacing live directories; preserve
   ROMs and artwork absent from the package, software-list subfolders, MAME

@@ -57,14 +57,15 @@ Requirements
 - Raspberry Pi 3, Pi 4, Pi 5 (aarch64) or a Linux computer (x86_64)
 - RaspiOS Bookworm 64bit or Trixie 13 (released in 2025). Wayland is supported. Web/desktop installs default to `audio-backend = native`. DGTPi clock users may need either `native` or `sox`, depending on the Pi audio setup.
 
-PicoChess itself runs on Bookworm, but the updated MAME emulations in the
-`large` engine package require glibc 2.38 and a newer libstdc++ than stock
-Bookworm provides. Use a 64-bit Trixie system for these MAME builds. See the
-[MAME resource requirements](install-engines.md#mame-0289-resources-for-both-architectures)
-for details.
+On Bookworm the installer uses older `small` packages on both architectures
+and older `large` and MAME packages on aarch64. On x86_64 Bookworm, choose
+`small` for compatibility or confirm `large` to install v4.4.1 despite its
+newer library requirements. See
+[Linux runtime compatibility](install-engines.md#linux-runtime-compatibility).
 
 Alternatively, use 64-bit Windows 10/11 (x64/AMD64) or macOS on Apple silicon
-or 64-bit Intel, with native CPython 3.11-3.13. Follow the
+or 64-bit Intel, with native CPython (3.11-3.15 on Windows, 3.11-3.13 on
+macOS). Follow the
 [Windows installation](#windows-installation) or
 [macOS installation](#macos-installation) section below.
 
@@ -158,6 +159,61 @@ refreshed from the repository and its previous contents are saved as
 `~/kiosk.sh.backup`. To keep a customized kiosk script unchanged, add an exact
 `# no update` comment line to it. Explicit `reset` mode overrides this marker.
 
+Switching between the local web board and retro artwork (experimental)
+---------------------------------------------------------------------
+With `board-type = noeboard` and `rdisplay = True`, open the live board on
+localhost and select a retro engine with artwork. Leave Explore off.
+
+- In landscape, tap the right arrow at the far end of the clock row to show
+  the current artwork. The arrow appears when a MAME engine is selected and
+  Retro Display is enabled.
+- Drag any piece, including either king, at least one square away and back to
+  its starting square within three seconds. Release it there to show the
+  current artwork.
+- In MAME, tap the return icon at the top right to go back to PicoChess.
+  Tap the right arrow below it to cycle to the next view while MAME stays open.
+- **System → Retro View** also advances the view, including from an
+  authenticated remote web client.
+
+The Linux helper uses GTK 3 and PyGObject from the system Python. On
+Raspberry Pi with labwc, the native Wayland helper uses `wlrctl` and the GTK
+Layer Shell bindings (`gir1.2-gtklayershell-0.1`). `install-picochess.sh`
+attempts to install these dependencies when available.
+
+Run `printf '%s\n' "$WAYLAND_DISPLAY" "$XDG_RUNTIME_DIR"` in a terminal in the
+Pi desktop session to find the values for `picochess.service`. Run
+`sudo systemctl edit picochess.service` and add a persistent drop-in using
+those values. A typical setup for the `pi` user is shown below.
+
+```ini
+[Service]
+Environment=WAYLAND_DISPLAY=wayland-0
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+```
+
+Save the drop-in and run `sudo systemctl restart picochess.service` to apply
+it. The drop-in is loaded on subsequent boots. Use
+`window-control-backend = auto` and select **Retro Window → Fullscreen**
+(`rwindow = False`). MAME runs with `-window` and labwc provides fullscreen,
+so the overlay can receive touch input. After switching back to **Windowed**,
+restart the MAME engine to apply the setting.
+
+The X11 helper uses `xdotool` and the Wnck 3 bindings (`gir1.2-wnck-3.0` on
+Debian). On GNOME Wayland, run both MAME and Chromium through XWayland for
+this helper. To use the XWayland helper on labwc, keep the desktop session
+variables above, set `window-control-backend = xdotool`, and restart PicoChess.
+For the default web port, start the XWayland kiosk from the desktop session
+with the following command.
+
+```sh
+chromium --ozone-platform=x11 --kiosk \
+  --user-data-dir="$HOME/.config/picochess-kiosk-chromium" http://127.0.0.1/
+```
+
+Keep a single PicoChess browser window and one MAME window open in the same
+desktop session so the helper can identify both. Setting
+`window-control-backend = none` disables window switching.
+
 How to analyse a PGN game using Picotutor?
 ------------------------------------------
 You can upload a PGN game. Go to `localhost/upload` and choose a PGN file to upload to Picochess. It will ask you for your pi user password. It will load the PGN game into the starting position. Now you can step through the PGN game in Picochess by using the play-pause button. Finally save the game from the menu if you want to store the evaluations. Uploads are written to `/opt/picochess/games/upload`. Games are saved in `/opt/picochess/games`.
@@ -240,7 +296,7 @@ To add a custom book, place the `.bin` file in `books/` and add a matching entry
 
 Windows installation
 --------------------
-The experimental native Windows port has a non-administrative PowerShell installer. It creates or reuses a Python 3.11-3.13 x64/AMD64 virtual environment and installs official Stockfish and Lc0 with PicoChess engine metadata and the shared Lc0 weights, books, opening data, and games database data by default. It does not install Windows services:
+The experimental native Windows port has a non-administrative PowerShell installer. It creates or reuses a Python 3.11-3.15 x64/AMD64 virtual environment and installs official Stockfish and Lc0 with PicoChess engine metadata and the shared Lc0 weights, books, opening data, and games database data by default. It does not install Windows services:
 
 ```powershell
 .\install-picochess-windows.ps1

@@ -50,7 +50,7 @@ if (typeof window !== "undefined" && window.picoWebConfig) {
 
 function isLocalWebClient() {
     const hostname = String(location.hostname || '').toLowerCase();
-    return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1';
+    return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1' || hostname === '[::1]';
 }
 
 function updateWebAudioMuteButtonVisibility() {
@@ -1643,6 +1643,67 @@ var cfg3 = {
 };
 
 var chessground1 = new Chessground(document.getElementById('board'), cfg3);
+
+const showArtworkButton = document.getElementById('showArtworkBtn');
+
+function updateShowArtworkButton() {
+    if (!showArtworkButton) return;
+    const info = window._picoSystemInfo || {};
+    showArtworkButton.hidden = !(isLocalWebClient() && info.has_board === false &&
+        info.is_mame === true && info.rdisplay === true);
+}
+
+function showCurrentArtwork() {
+    $.post('/channel', { action: 'show_artwork' });
+}
+
+if (showArtworkButton) {
+    showArtworkButton.addEventListener('click', showCurrentArtwork);
+}
+
+// Observe the pointer independently of Chessground's legal move destinations.
+// Either colour can request artwork, including while the engine is thinking.
+function installArtworkGesture(board, ground) {
+    let drag = null;
+    function enabled() {
+        const info = window._picoSystemInfo || {};
+        return isLocalWebClient() && info.has_board === false && info.is_mame &&
+            !webExploreMode && isLiveMoveEntryPosition();
+    }
+    function square(e) {
+        return ground.getKeyAtDomPos([e.clientX, e.clientY]);
+    }
+    function cancel() { drag = null; }
+    window.addEventListener('pointerdown', function (e) {
+        cancel();
+        if (!e.isPrimary || e.button !== 0 || !board.contains(e.target) || !enabled()) return;
+        const origin = square(e);
+        if (!ground.state.pieces[origin]) return;
+        drag = {
+            id: e.pointerId, origin, fen: ground.getFen(),
+            x: e.clientX, y: e.clientY, start: e.timeStamp,
+            distance: ground.state.dom.bounds().width / 8, moved: false
+        };
+    }, true);
+    window.addEventListener('pointermove', function (e) {
+        if (!drag || e.pointerId !== drag.id) return;
+        if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) >= drag.distance) drag.moved = true;
+    }, true);
+    window.addEventListener('pointerup', function (e) {
+        const candidate = drag;
+        cancel();
+        if (!candidate || candidate.id !== e.pointerId || !candidate.moved ||
+            e.timeStamp - candidate.start > 3000 || square(e) !== candidate.origin ||
+            !enabled() || ground.getFen() !== candidate.fen) return;
+        // Clear the pending drag before mouseup/touchend can submit a move.
+        ground.cancelMove();
+        showCurrentArtwork();
+    }, true);
+    window.addEventListener('pointercancel', cancel);
+    window.addEventListener('blur', cancel);
+}
+
+installArtworkGesture(document.getElementById('board'), chessground1);
 
 chessground1.set({
     movable: { events: { after: playOtherSide() } }
@@ -3713,6 +3774,7 @@ function getAllInfo() {
         // when a physical board is the source of truth for piece positions.
         window._picoSystemInfo = window._picoSystemInfo || {};
         Object.assign(window._picoSystemInfo, data);
+        updateShowArtworkButton();
         updateDgtBatteryStatus();
         applyInitialWebExploreBoardPolicy();
         if (Object.prototype.hasOwnProperty.call(data, 'game_started') && window.setPicoGameActive) {
@@ -4185,6 +4247,7 @@ $(function () {
                         // diagram immediately locks/unlocks when mode changes.
                         var _analysisClockModeChanged = updateAnalysisClockSystemInfo(data.msg);
                         updateDgtBatteryStatus();
+                        updateShowArtworkButton();
                         applyInitialWebExploreBoardPolicy();
                         // Refresh the clock on entry and exit, preserving a finished
                         // position's result when entering Ponder/free-analysis mode.

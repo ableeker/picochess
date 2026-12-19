@@ -31,6 +31,8 @@ from utilities import (
     Observable,
     DispatchDgt,
     eboard_change_requires_manual_restart,
+    is_latest_eboard_selection,
+    new_eboard_selection,
     get_internal_ip,
     get_tags,
     version,
@@ -3578,9 +3580,7 @@ class DgtMenu(object):
 
         elif self.state == MenuState.SYS_POWER_UPDT_ENGINES:
             text = self.dgttranslate.text("B00_power_updt_engines")
-            await self._fire_event(Event.UPDATE_ENGINES())
-            await asyncio.sleep(1)  # let update work first
-            await self._fire_event(Event.REBOOT(dev="menu"))
+            await self._fire_event(Event.UPDATE_ENGINES(dev="menu"))
 
         elif self.state == MenuState.SYS_POWER_EXIT:
             text = self.dgttranslate.text("B10_power_exit_menu")
@@ -3864,13 +3864,17 @@ class DgtMenu(object):
             changed = board != self.current_board_type
             if not write_picochess_ini("board-type", board.name.lower()):
                 text = await self._fire_dispatchdgt(self.dgttranslate.text("Y10_errormenu"))
-            elif changed and eboard_change_requires_manual_restart():
-                text = await self._fire_dispatchdgt(self.dgttranslate.text("B30_restartpico"))
             else:
-                text = await self._fire_dispatchdgt(self.dgttranslate.text("B10_okeboard"))
-                await self._fire_event(Event.PICOCOMMENT(picocomment="ok"))
-                if changed:
-                    await self._fire_event(Event.REBOOT(dev="menu"))
+                selection = new_eboard_selection()
+                manual = changed and await eboard_change_requires_manual_restart(Rev2Info.is_dgtpi)
+                restart = changed and is_latest_eboard_selection(selection)
+                if restart and manual:
+                    text = await self._fire_dispatchdgt(self.dgttranslate.text("B30_restartpico"))
+                else:
+                    text = await self._fire_dispatchdgt(self.dgttranslate.text("B10_okeboard"))
+                    await self._fire_event(Event.PICOCOMMENT(picocomment="ok"))
+                    if restart:
+                        await self._fire_event(Event.RESTART(dev="menu"))
 
         elif self.state == MenuState.SYS_WIFI:
             if self.menu_system_wifi == Wifi.CONNECT_HOTSPOT:
@@ -3912,7 +3916,7 @@ class DgtMenu(object):
             text = await self._fire_dispatchdgt(self.dgttranslate.text("B10_ok"))
             try:
                 subprocess.Popen(
-                    ["sudo", "-n", "/opt/picochess/Fix_bluetooth.sh"],
+                    ["sudo", "-n", "/usr/local/libexec/picochess/Fix_bluetooth.sh"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     universal_newlines=True,
@@ -3924,7 +3928,7 @@ class DgtMenu(object):
             text = await self._fire_dispatchdgt(self.dgttranslate.text("B10_ok"))
             try:
                 subprocess.Popen(
-                    ["sudo", "-n", "/opt/picochess/reconnect-dgt-bt.sh"],
+                    ["sudo", "-n", "/usr/local/libexec/picochess/reconnect-dgt-bt.sh"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     universal_newlines=True,

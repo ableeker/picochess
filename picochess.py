@@ -39,7 +39,9 @@ from uci.engine_provider import EngineProvider
 
 from theme import ThemeResolver
 from utilities import update_pico_v4
+from artwork_overlay import overlay_backend, overlay_supported, restore_xwayland_authority
 from utilities import AsyncRepeatingTimer, DisplayMsg, version, set_window_control_backend_preference
+from utilities import drop_inherited_capabilities
 from pgn import Emailer, PgnDisplay, ModeInfo
 from server import WebDisplay, WebServer, WebVr, EventHandler
 from picotalker import PicoTalkerDisplay
@@ -124,6 +126,7 @@ def _warn_unknown_parameters(unknown: list[str]) -> None:
 
 async def main() -> None:
     """Main function."""
+    drop_inherited_capabilities()  # before any engine or script is started
     # Use asyncio's event loop as the Tornado IOLoop
     AsyncIOMainLoop().install()
     main_loop = asyncio.get_event_loop()
@@ -530,6 +533,17 @@ async def main() -> None:
         shutdown_complete,
     )
 
+    if sys.platform.startswith("linux") and board_type == dgt.util.EBoard.NOEBOARD:
+        backend = overlay_backend(args.window_control_backend)
+        restored = False
+        if backend == "x11":
+            restored = await restore_xwayland_authority()
+        if backend and await overlay_supported(backend):
+            if backend == "wayland" or restored or os.getenv("WAYLAND_DISPLAY"):
+                my_main.artwork_overlay.desktop_backend = backend
+            overlay_task = my_main.artwork_overlay.supervise(state, backend, my_main.next_artwork_view)
+            non_main_tasks.add(main_loop.create_task(overlay_task))
+
     await my_main.initialise(time_text)
     main_task = main_loop.create_task(my_main.event_consumer())  # start main message loop
     board_wait_task = main_loop.create_task(my_main.wait_for_board_connection())
@@ -539,6 +553,11 @@ async def main() -> None:
     await gather_main_tasks(all_tasks, shutdown_requested)
     await wait_for_shutdown_cleanup(shutdown_requested, shutdown_complete)
     logger.debug("all tasks done, exiting main loop and picochess program")
+    if my_main.exit_status:
+        # A board search thread can keep the interpreter alive after the cleanup,
+        # and systemd restarts PicoChess only once the process has ended.
+        logging.shutdown()
+        os._exit(my_main.exit_status)
     # await asyncio.Event().wait()  # wait forever
 
 

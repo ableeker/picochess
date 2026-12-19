@@ -5,12 +5,13 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import utilities
 from utilities import (
     AsyncRepeatingTimer,
     _choose_wayland_backend,
+    eboard_change_requires_manual_restart,
     exit_pico,
     get_engine_mame_par,
     get_window_command,
@@ -44,6 +45,71 @@ class TestUtilities(unittest.TestCase):
 
         run.assert_not_called()
         popen.assert_not_called()
+
+    def _manual_restart_with_service(self, show_output, system="Linux", dgtpi=False):
+        process = unittest.mock.Mock()
+        process.communicate = unittest.mock.AsyncMock(return_value=(show_output.encode(), None))
+        with (
+            patch("utilities.platform.system", return_value=system),
+            patch("utilities.asyncio.create_subprocess_exec", return_value=process) as systemctl,
+        ):
+            manual = asyncio.run(eboard_change_requires_manual_restart(dgtpi))
+        return manual, systemctl
+
+    def test_service_restarts_picochess_after_an_eboard_change(self):
+        manual, systemctl = self._manual_restart_with_service(f"MainPID={os.getpid()}\nRestartForceExitStatus=75\n")
+
+        self.assertFalse(manual)
+        self.assertEqual(
+            ("systemctl", "show", "picochess", "--property=MainPID,RestartForceExitStatus"), systemctl.call_args.args
+        )
+
+    def test_older_service_file_needs_a_manual_restart(self):
+        manual, _ = self._manual_restart_with_service(f"MainPID={os.getpid()}\nRestartForceExitStatus=\n")
+        self.assertTrue(manual)
+
+    def test_manually_started_picochess_needs_a_manual_restart(self):
+        # the installed service has the setting but runs another process, or none
+        for main_pid in (0, os.getpid() + 1):
+            with self.subTest(main_pid=main_pid):
+                manual, _ = self._manual_restart_with_service(f"MainPID={main_pid}\nRestartForceExitStatus=75\n")
+                self.assertTrue(manual)
+
+    def test_desktop_and_dgtpi_restart_policies_skip_systemd(self):
+        for system, dgtpi, expected in (("Windows", False, True), ("Darwin", False, True), ("Linux", True, False)):
+            with self.subTest(system=system, dgtpi=dgtpi):
+                manual, systemctl = self._manual_restart_with_service("", system=system, dgtpi=dgtpi)
+                self.assertEqual(expected, manual)
+                systemctl.assert_not_called()
+
+    @patch("utilities.platform.system", return_value="Linux")
+    @patch("utilities.update_pico_v4")
+    @patch("utilities.subprocess.run")
+    def test_incompatible_engine_update_never_moves_resources(self, run, schedule, _):
+        run.side_effect = subprocess.CalledProcessError(1, "sh", stderr="incompatible runtime")
+        with self.assertLogs("utilities", level="ERROR"):
+            self.assertFalse(update_pico_engines())
+        run.assert_called_once()
+        self.assertEqual(["--select-only", "large"], run.call_args.args[0][-2:])
+        self.assertEqual(subprocess.DEVNULL, run.call_args.kwargs["stdin"])
+        schedule.assert_not_called()
+
+    @patch("utilities.platform.system", return_value="Linux")
+    @patch("utilities.update_pico_v4")
+    @patch("utilities.subprocess.run")
+    def test_engine_update_schedules_only_after_backup(self, run, schedule, _):
+        run.return_value.stdout = "large\n"
+        for success in (True, False):
+            run.reset_mock()
+            schedule.reset_mock()
+            schedule.return_value = success
+            self.assertEqual(success, update_pico_engines())
+            scripts = [os.path.basename(call.args[0][1]) for call in run.call_args_list]
+            expected = ["install-engines.sh", "move-engines-to-backup.sh"]
+            if not success:
+                expected.append("restore-engines-from-backup.sh")
+            self.assertEqual(expected, scripts)
+            schedule.assert_called_once_with(reason="engines")
 
     @patch("utilities.ConfigObj")
     def test_write_picochess_ini_uses_install_directory(self, config_obj):
@@ -375,3 +441,24 @@ class TestAsyncRepeatingTimer(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDropInheritedCapabilities(unittest.TestCase):
+    def test_clears_the_ambient_set_on_linux(self):
+        import utilities
+
+        libc = MagicMock()
+        with patch.object(utilities.platform, "system", return_value="Linux"), patch.object(
+            utilities.ctypes, "CDLL", return_value=libc
+        ):
+            utilities.drop_inherited_capabilities()
+        libc.prctl.assert_called_once_with(47, 4, 0, 0, 0)  # PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL
+
+    def test_does_nothing_elsewhere(self):
+        import utilities
+
+        with patch.object(utilities.platform, "system", return_value="Darwin"), patch.object(
+            utilities.ctypes, "CDLL"
+        ) as cdll:
+            utilities.drop_inherited_capabilities()
+        cdll.assert_not_called()

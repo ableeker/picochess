@@ -24,7 +24,7 @@
     {% end %}
     <link rel="stylesheet" href="/static/css/select.dataTables.css" />
     <link rel="stylesheet" href="/static/css/dataTables.bootstrap5.min.css" />
-    <link rel="stylesheet" href="/static/css/base.css?v=17" />
+    <link rel="stylesheet" href="/static/css/base.css?v=18" />
     <link rel="stylesheet" href="/static/css/responsive/mobile.css" />
     <link rel="stylesheet" href="/static/css/responsive/desktop.css" />
     <style>
@@ -658,6 +658,9 @@
                                         </button>
                                     </span>
                                     <span class="clock-control-right">
+                                        <button type="button" id="showArtworkBtn" class="pico-clock-action pico-show-artwork-btn" aria-label="Show MAME artwork" title="Show MAME artwork" hidden>
+                                            <i class="fa fa-arrow-right" aria-hidden="true"></i>
+                                        </button>
                                         <span id="clockPgnActions" class="pico-clock-pgn-actions" role="group" aria-label="PGN controls">
                                             <button type="button" id="downloadBtn" class="pico-clock-action pico-clock-pgn-btn" aria-label="Download PGN" title="Download PGN">
                                                 <i class="fa fa-download" aria-hidden="true"></i>
@@ -872,7 +875,7 @@
             window.picoWebConfig.tutorWatchActive = {{ "true" if tutor_watch_active else "false" }};
             window.picoWebConfig.tutorSettings = {% raw tutor_settings_json %};
         </script>
-        <script type="text/javascript" src="/static/js/app.js?v=28"></script>
+        <script type="text/javascript" src="/static/js/app.js?v=31"></script>
         <script>
             document.addEventListener('DOMContentLoaded', function () {
                 // Script del input de movimientos
@@ -3468,7 +3471,10 @@
                 // Hide cat grid, show sub-panel
                 var catGrid = document.getElementById('ovl-sys-cat-grid');
                 if (catGrid) catGrid.style.display = 'none';
-                col.style.display = '';
+                var isVoicePicker = cat === 'comp-voice' || cat === 'user-voice';
+                col.style.display = isVoicePicker ? 'flex' : '';
+                col.style.minHeight = isVoicePicker ? '0' : '';
+                listEl.classList.toggle('pico-subpanel-list', isVoicePicker);
                 // Info category: display read-only info
                 if (cat === 'info') {
                     lbl.textContent = 'System Info';
@@ -3495,7 +3501,7 @@
                     return;
                 }
                 // Voice (comp / user): fetch speakers for current language, show list
-                if (cat === 'comp-voice' || cat === 'user-voice') {
+                if (isVoicePicker) {
                     var vtype = (cat === 'user-voice') ? 'user' : 'comp';
                     lbl.textContent = (cat === 'user-voice') ? 'User Speaker' : 'Comp Speaker';
                     listEl.innerHTML = '<div style="opacity:0.5;font-size:0.8rem;padding:0.3rem;">Loading…</div>';

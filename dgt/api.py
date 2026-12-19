@@ -79,6 +79,7 @@ class EventApi:
     SET_TIME_CONTROL = "EVT_SET_TIME_CONTROL"  # User sets time control
     SHUTDOWN = "EVT_SHUTDOWN"  # User wants to shutdown the machine
     REBOOT = "EVT_REBOOT"  # User wants to reboot the machine
+    RESTART = "EVT_RESTART"  # PicoChess must start again, e.g. for a new eboard type
     EXIT = "EVT_EXIT"  # User wants to exit picochess
     ALTERNATIVE_MOVE = "EVT_ALTERNATIVE_MOVE"  # User wants engine to recalculate the position
     EMAIL_LOG = "EVT_EMAIL_LOG"  # User want to send the log file by eMail
@@ -91,6 +92,7 @@ class EventApi:
     RSPEED = "EVT_RSPEED"
     RETRO_RESTART = "EVT_RETRO_RESTART"  # restart a retro engine for a sound or display change
     SET_RETRO_WINDOW = "EVT_SET_RETRO_WINDOW"
+    SHOW_ARTWORK = "EVT_SHOW_ARTWORK"
     NEXT_RETRO_VIEW = "EVT_NEXT_RETRO_VIEW"  # show the next artwork view of a retro engine
     TAKE_BACK = "EVT_TAKE_BACK"
     READ_GAME = "EVT_READ_GAME"
@@ -396,6 +398,7 @@ class Event:
     SET_TIME_CONTROL = ClassFactory(EventApi.SET_TIME_CONTROL, ["tc_init", "time_text", "show_ok"])
     SHUTDOWN = ClassFactory(EventApi.SHUTDOWN, ["dev"])
     REBOOT = ClassFactory(EventApi.REBOOT, ["dev"])
+    RESTART = ClassFactory(EventApi.RESTART, ["dev"])
     EXIT = ClassFactory(EventApi.EXIT, ["dev"])
     ALTERNATIVE_MOVE = ClassFactory(EventApi.ALTERNATIVE_MOVE, [])
     EMAIL_LOG = ClassFactory(EventApi.EMAIL_LOG, [])
@@ -409,6 +412,7 @@ class Event:
     RSPEED = ClassFactory(EventApi.RSPEED, ["rspeed"])
     RETRO_RESTART = ClassFactory(EventApi.RETRO_RESTART, [])
     SET_RETRO_WINDOW = ClassFactory(EventApi.SET_RETRO_WINDOW, ["windowed"])
+    SHOW_ARTWORK = ClassFactory(EventApi.SHOW_ARTWORK, [])
     NEXT_RETRO_VIEW = ClassFactory(EventApi.NEXT_RETRO_VIEW, [])
     READ_GAME = ClassFactory(EventApi.READ_GAME, ["pgn_filename", "show_headers", "on_complete"])
     SAVE_GAME = ClassFactory(EventApi.SAVE_GAME, ["pgn_filename"])
@@ -440,5 +444,5 @@ class Event:
     # special events
     EXIT_MENU = ClassFactory(EventApi.EXIT_MENU, [])
     UPDATE_PICO = ClassFactory(EventApi.UPDATE_PICO, ["tag"])
-    UPDATE_ENGINES = ClassFactory(EventApi.UPDATE_ENGINES, [])
+    UPDATE_ENGINES = ClassFactory(EventApi.UPDATE_ENGINES, ["dev"])
     REMOTE_ROOM = ClassFactory(EventApi.REMOTE_ROOM, ["inside"])

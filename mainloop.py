@@ -61,6 +61,7 @@ from analysis_depth import depth_gated_analysis_info, selected_engine_analysis_d
 from web_analysis import WebAnalysisSnapshot, web_analysis_payload
 from alternative_mover import AlternativeMover
 from picostate import PicochessState
+from artwork_overlay import ArtworkOverlay
 from board_position import (
     board_fen_after_move,
     boards_match_position_and_history,
@@ -111,6 +112,7 @@ from utilities import (
     get_opening_books,
     shutdown,
     reboot,
+    RESTART_EXIT_STATUS,
     exit_pico,
     checkout_tag,
     ensure_important_headers,
@@ -379,6 +381,7 @@ class MainLoop:
         )
         self.shared = shared
         self.shared.setdefault("system_info", {})["game_started"] = self.state.game_started
+        self.artwork_overlay = ArtworkOverlay()
         self.non_main_tasks = non_main_tasks
         self.event_tasks: set[asyncio.Task] = set()
         self.engine_match_client: EngineMatchClient | None = None
@@ -393,6 +396,7 @@ class MainLoop:
         self.shutdown_task: asyncio.Task | None = None
         self.shutdown_requested = shutdown_requested
         self.shutdown_complete = shutdown_complete
+        self.exit_status = 0  # process exit status once the main loop has stopped
         self.update_status = None
         self.git_status = None
         ###########################################
@@ -599,6 +603,7 @@ class MainLoop:
             "version": version,
             "engine_name": self.engine.get_name(),
             "is_mame": self.engine.is_mame_engine(),
+            "rdisplay": self.state.dgtmenu.get_engine_rdisplay(),
             "mame_capabilities": self.engine.get_mame_capabilities().as_dict(),
             "retro_info_only": (
                 self.engine.get_mame_capabilities().info
@@ -1584,7 +1589,9 @@ class MainLoop:
         return get_engine_mame_par(
             self.state.dgtmenu.get_engine_rspeed(),
             self.state.dgtmenu.get_engine_rsound(),
-            engine_rwindow=self.state.dgtmenu.get_engine_rwindow(),
+            engine_rwindow=self.state.dgtmenu.get_engine_rwindow() or (
+                self.state.artwork_in_use and self.artwork_overlay.desktop_managed
+            ),
         )
 
     async def show_loaded_mame_capabilities(self):
@@ -7839,6 +7846,16 @@ class MainLoop:
         elif isinstance(event, Event.SET_RETRO_WINDOW):
             self.state.dgtmenu.set_retro_window(event.windowed)
             if self.emulation_mode() and self.state.dgtmenu.get_engine_rdisplay():
+                if self.state.artwork_in_use and self.artwork_overlay.desktop_managed:
+                    accepted = self.artwork_overlay.set_windowed(event.windowed)
+                    if self.artwork_overlay.desktop_backend == "wayland":
+                        if event.windowed:
+                            logger.info("Wayland artwork windowed setting applies on the next MAME start")
+                        elif not accepted:
+                            logger.warning("Wayland artwork overlay unavailable to apply fullscreen")
+                        return
+                    if accepted:
+                        return
                 cmd = get_window_command("switch_window_toggle_fullscreen")
                 if cmd:
                     process = await asyncio.create_subprocess_shell(
@@ -7853,6 +7870,10 @@ class MainLoop:
                             process.returncode,
                             stderr.decode(),
                         )
+
+        elif isinstance(event, Event.SHOW_ARTWORK):
+            if self.board_type == dgt.util.EBoard.NOEBOARD and self.artwork_shown():
+                self.artwork_overlay.show_artwork()
 
         elif isinstance(event, Event.NEXT_RETRO_VIEW):
             self.next_artwork_view()
@@ -7870,6 +7891,7 @@ class MainLoop:
 
         elif isinstance(event, Event.RETRO_RESTART):
             # sound and artwork display are MAME start options: restart with a new game
+            await DisplayMsg.show(Message.SYSTEM_INFO(info={"rdisplay": self.state.dgtmenu.get_engine_rdisplay()}))
             if self.emulation_mode():
                 await self.restart_retro_engine()
 
@@ -8035,10 +8057,13 @@ class MainLoop:
             await DisplayMsg.show(Message.SYSTEM_SHUTDOWN())
             # no messaging or events beyond this point
             await asyncio.sleep(3)  # molli allow more time (5) for commentary chat
-            shutdown(self.args.dgtpi, dev=event.dev)  # @todo make independant of remote eng
+            # The DGTPi shutdown waits on the clock service; keep it off the shared loop.
+            await asyncio.to_thread(shutdown, self.args.dgtpi, dev=event.dev)  # @todo make independant of remote eng
             await self.final_exit_or_reboot_cleanups()
 
-        elif isinstance(event, Event.REBOOT):
+        elif isinstance(event, (Event.REBOOT, Event.RESTART)):
+            # shortcut: the DGT Pi keeps rebooting until a service restart is tested on its clock
+            restart = isinstance(event, Event.RESTART) and not self.args.dgtpi
             await self.get_rid_of_engine_move()
             await self.pre_exit_or_reboot_cleanups()
             result = GameResult.ABORT
@@ -8052,12 +8077,19 @@ class MainLoop:
                     mode=self.state.interaction_mode,
                 )
             )
-            await DisplayMsg.show(Message.SYSTEM_REBOOT())
+            if not restart:
+                await DisplayMsg.show(Message.SYSTEM_REBOOT())
             # no messaging or events beyond this point
             await asyncio.sleep(3)  # molli allow more time (5) for commentary chat
-            reboot(
-                self.args.dgtpi and self.uci_local_shell.get() is None, dev=event.dev
-            )  # @todo make independant of remote eng
+            if restart:
+                # picochess.service starts PicoChess again on this exit status. The callers
+                # checked that the service runs this process; the kiosk browser reconnects.
+                logger.debug("PicoChess restart requested by (%s)", event.dev)
+                self.exit_status = RESTART_EXIT_STATUS
+            else:
+                reboot(
+                    self.args.dgtpi and self.uci_local_shell.get() is None, dev=event.dev
+                )  # @todo make independant of remote eng
             await self.final_exit_or_reboot_cleanups()
 
         elif isinstance(event, Event.EXIT):
@@ -8078,7 +8110,7 @@ class MainLoop:
             # no messaging or events beyond this point
             await asyncio.sleep(3)  # molli allow more time (5) for commentary chat
             await asyncio.to_thread(stop_legacy_kiosk, web_port=self.args.web_server_port or 0)
-            exit_pico(self.args.dgtpi, dev=event.dev)  # @todo make independant of remote eng
+            await asyncio.to_thread(exit_pico, self.args.dgtpi, dev=event.dev)  # @todo make independant of remote eng
             await self.final_exit_or_reboot_cleanups()
 
         elif isinstance(event, Event.EMAIL_LOG):
@@ -8123,8 +8155,12 @@ class MainLoop:
 
         elif isinstance(event, Event.UPDATE_ENGINES):
             await DisplayMsg.show(Message.UPDATE_PICO())
-            await asyncio.to_thread(update_pico_engines)  # in utilities for now
+            scheduled = await asyncio.to_thread(update_pico_engines)
             await DisplayMsg.show(Message.EXIT_MENU())
+            if scheduled:
+                await Observable.fire(Event.REBOOT(dev=event.dev))
+            else:
+                await DisplayMsg.show(Message.SHOW_TEXT(text_string="Update failed"))
 
         elif isinstance(event, Event.REMOTE_ROOM):
             await DisplayMsg.show(Message.REMOTE_ROOM(inside=event.inside))

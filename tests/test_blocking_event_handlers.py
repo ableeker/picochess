@@ -54,9 +54,51 @@ class TestBlockingWorkOffLoop(unittest.IsolatedAsyncioTestCase):
         self.assert_ran_off_loop()
 
     async def test_update_engines(self):
-        with patch.object(mainloop, "update_pico_engines", side_effect=self.record()):
-            await self.controller.process_main_events(Event.UPDATE_ENGINES())
+        for dev in ("web", "menu"):
+            for scheduled in (False, True):
+                self.threads.clear()
+                with patch.object(mainloop, "update_pico_engines", side_effect=self.record(scheduled)), \
+                        patch.object(mainloop.Observable, "fire", new_callable=AsyncMock) as fire:
+                    await self.controller.process_main_events(Event.UPDATE_ENGINES(dev=dev))
+                self.assert_ran_off_loop()
+                if scheduled:
+                    fire.assert_awaited_once()
+                    event = fire.await_args.args[0]
+                    self.assertIsInstance(event, Event.REBOOT)
+                    self.assertEqual(dev, event.dev)
+                else:
+                    fire.assert_not_awaited()
+
+    async def run_exit_event(self, event, blocking_name):
+        order = []
+        controller = self.controller
+        controller.args.dgtpi = True
+        controller.args.web_server_port = 0
+        controller.state.time_control = SimpleNamespace(get_parameters=lambda: {})
+        controller.state.play_mode = controller.state.interaction_mode = None
+        controller.state.game = SimpleNamespace(copy=lambda: None)
+        controller.get_rid_of_engine_move = AsyncMock()
+        controller.pre_exit_or_reboot_cleanups = AsyncMock()
+        controller.game_end_event = lambda: None
+        controller.final_exit_or_reboot_cleanups = AsyncMock(side_effect=lambda: order.append("final cleanup"))
+
+        def blocking(*_args, **_kwargs):
+            self.threads.append(threading.get_ident())
+            order.append(blocking_name)
+
+        with patch.object(mainloop, blocking_name, autospec=True, side_effect=blocking) as called, patch.object(
+            mainloop, "stop_legacy_kiosk"
+        ), patch.object(mainloop.asyncio, "sleep", new_callable=AsyncMock):
+            await controller.process_main_events(event)
         self.assert_ran_off_loop()
+        self.assertEqual([blocking_name, "final cleanup"], order)
+        called.assert_called_once_with(True, dev="web")
+
+    async def test_shutdown(self):
+        await self.run_exit_event(Event.SHUTDOWN(dev="web"), "shutdown")
+
+    async def test_exit(self):
+        await self.run_exit_event(Event.EXIT(dev="web"), "exit_pico")
 
     async def test_ip_info(self):
         with patch.object(mainloop, "get_location", side_effect=self.record(("?", None, None))):

@@ -952,6 +952,28 @@ class TestServerWebDisplayStartup(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([shared["last_dgt_move_msg"]], positions)
 
 
+class TestServerWebDisplayConsumer(unittest.IsolatedAsyncioTestCase):
+    async def test_backlog_is_drained_without_throttling_sleep_per_message(self):
+        with patch("utilities.msgdisplay_devices", []):
+            display = WebDisplay({}, asyncio.get_running_loop())
+        display.task = AsyncMock()
+        for _ in range(20):
+            display.msg_queue.put_nowait(Message.CLOCK_TIME(time_white=1, time_black=1, low_time=False))
+        sleep = AsyncMock()
+
+        with patch("server.asyncio.sleep", sleep):
+            consumer = asyncio.create_task(display.message_consumer())
+            try:
+                await asyncio.wait_for(display.msg_queue.join(), timeout=1)
+            finally:
+                consumer.cancel()
+                await asyncio.gather(consumer, return_exceptions=True)
+
+        self.assertEqual(20, display.task.await_count)
+        delays = [call.args[0] for call in sleep.await_args_list]
+        self.assertEqual([0] * 19 + [0.05], delays)
+
+
 class TestServerWebDisplayTutorCoach(unittest.IsolatedAsyncioTestCase):
     async def test_system_info_includes_picochess_version(self):
         shared = {}
@@ -1885,12 +1907,27 @@ class TestServerChannelAuth(unittest.TestCase):
             self.assertFalse(_channel_action_requires_remote_auth(action), action)
 
 
+class TestServerEngineUpdate(unittest.IsolatedAsyncioTestCase):
+    async def test_engine_update_leaves_reboot_to_mainloop(self):
+        handler = Mock(shared={})
+        handler.get_argument.side_effect = {"action": "sys_update_engines"}.get
+        with (
+            patch("platform.system", return_value="Linux"),
+            patch("server._require_auth_if_remote", return_value=True),
+            patch("server.Observable.fire", new_callable=AsyncMock) as fire,
+        ):
+            await ChannelHandler.post(handler)
+        fire.assert_awaited_once()
+        self.assertIsInstance(fire.await_args.args[0], Event.UPDATE_ENGINES)
+        self.assertEqual("web", fire.await_args.args[0].dev)
+
+
 class TestServerEboardSetting(unittest.IsolatedAsyncioTestCase):
     async def test_saved_board_change_uses_host_restart_policy(self):
         selections = (("chessnut", EBoardType.CHESSNUT), ("none", EBoardType.NOEBOARD), ("dgt", EBoardType.DGT))
-        for system in ("Windows", "Darwin", "Linux"):
+        for manual in (True, False):
             for selection, board in selections:
-                with self.subTest(system=system, selection=selection):
+                with self.subTest(manual=manual, selection=selection):
                     menu = Mock()
                     handler = Mock(shared={"dgtmenu": menu})
                     arguments = {"action": "eboard", "type": selection}
@@ -1901,7 +1938,9 @@ class TestServerEboardSetting(unittest.IsolatedAsyncioTestCase):
                         patch("server.ModeInfo.get_eboard_type", return_value=EBoardType.DGT),
                         patch("server.write_picochess_ini", return_value=True) as write_ini,
                         patch("server.Observable.fire", new_callable=AsyncMock) as fire,
-                        patch("platform.system", return_value=system),
+                        patch(
+                            "server.eboard_change_requires_manual_restart", new_callable=AsyncMock, return_value=manual
+                        ),
                     ):
                         await ChannelHandler.post(handler)
 
@@ -1909,15 +1948,46 @@ class TestServerEboardSetting(unittest.IsolatedAsyncioTestCase):
                     menu.set_board_type.assert_called_once_with(board)
                     result = handler.write.call_args.args[0]
                     self.assertEqual(board.name.lower(), result["board_type"])
-                    if board != EBoardType.DGT and system == "Linux":
+                    if board != EBoardType.DGT and not manual:
                         fire.assert_awaited_once()
-                        self.assertIsInstance(fire.await_args.args[0], Event.REBOOT)
+                        self.assertIsInstance(fire.await_args.args[0], Event.RESTART)
                     else:
                         fire.assert_not_awaited()
-                    if board != EBoardType.DGT and system in ("Windows", "Darwin"):
+                    if board != EBoardType.DGT and manual:
                         self.assertIn("stop and start PicoChess", result["restart_message"])
                     else:
                         self.assertNotIn("restart_message", result)
+
+    async def test_reverted_selection_during_service_query_does_not_restart(self):
+        # DGT is active: select Chessnut, then DGT again before systemctl answers.
+        service_answer = asyncio.Event()
+
+        async def slow_service_query(_dgtpi):
+            await service_answer.wait()
+            return False
+
+        def request(board_name):
+            handler = Mock(shared={"dgtmenu": Mock()})
+            handler.get_argument.side_effect = {"action": "eboard", "type": board_name}.get
+            return handler
+
+        chessnut, dgt = request("chessnut"), request("dgt")
+        with (
+            patch("server._require_auth_if_remote", return_value=True),
+            patch("server.ModeInfo.get_eboard_type", return_value=EBoardType.DGT),
+            patch("server.write_picochess_ini", return_value=True) as write_ini,
+            patch("server.Observable.fire", new_callable=AsyncMock) as fire,
+            patch("server.eboard_change_requires_manual_restart", side_effect=slow_service_query),
+        ):
+            first = asyncio.create_task(ChannelHandler.post(chessnut))
+            await asyncio.sleep(0)
+            await ChannelHandler.post(dgt)
+            service_answer.set()
+            await first
+
+        self.assertEqual(("board-type", "dgt"), write_ini.call_args.args)
+        fire.assert_not_awaited()
+        self.assertNotIn("restart_message", chessnut.write.call_args.args[0])
 
     async def test_failed_save_does_not_change_menu_or_request_restart(self):
         menu = Mock()
