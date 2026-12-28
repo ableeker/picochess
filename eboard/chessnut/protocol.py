@@ -24,6 +24,7 @@ from eboard.move_debouncer import MoveDebouncer
 from eboard.ble_transport import Transport
 from eboard.chessnut.parser import Parser, ParserCallback, Battery, BoardType
 from eboard.chessnut import command
+from eboard.chessnut.usb_transport import UsbTransport
 
 logger = logging.getLogger(__name__)
 READ_CHARACTERISTIC = "1b7e8262-2877-41c3-b46e-cf057c562023"
@@ -69,6 +70,9 @@ class Protocol(ParserCallback):
         self.event_thread.setDaemon(True)
         self.event_thread.start()
 
+        if self._connect_usb():
+            return
+
         self.config = None
         try:
             self._read_config()
@@ -91,6 +95,25 @@ class Protocol(ParserCallback):
                 break
             self.device_in_config = False
             time.sleep(3)
+
+    def _connect_usb(self):
+        transport = UsbTransport(self.trque)
+        if not transport.is_init():
+            return False
+
+        device_path = transport.search_board()
+        if device_path is None:
+            return False
+
+        if not transport.open_mt(device_path):
+            transport.quit()
+            return False
+
+        self.trans = transport
+        self.connected = True
+        self.board_type(BoardType.CHESSNUT_REGULAR)
+        logger.info("Connected to Chessnut via USB")
+        return True
 
     def _read_config(self):
         with open("chessnut_config.json", "r") as f:
